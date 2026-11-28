@@ -23,7 +23,8 @@ namespace {
 oma::Result<EncodedFrame> render_gpu(oma::compositor::VulkanCompositor& gpu,
                                      const ViewerFrame& view,
                                      std::span<const oma::compositor::LayerInput> in, bool nv12,
-                                     oma::media::EncoderSurfaces* surfaces, ExportStats& stats) {
+                                     oma::media::EncoderSurfaces* surfaces, ExportStats& stats,
+                                     bool fail_surface = false) {
     for (const auto& input : in) {
         if (input.frame == nullptr || input.frame->on_gpu())
             continue;
@@ -43,6 +44,9 @@ oma::Result<EncodedFrame> render_gpu(oma::compositor::VulkanCompositor& gpu,
         auto surface = surfaces->acquire();
         if (!surface)
             return std::unexpected(surface.error());
+        if (fail_surface) // the surface goes back to the pool unencoded
+            return oma::make_error(oma::ErrorCode::Unsupported, oma::Category::Encode,
+                                   "injected surface failure");
         if (auto written = gpu.write_nv12({.luma = surface->luma,
                                            .luma_view = surface->luma_view,
                                            .cbcr = surface->cbcr,
@@ -291,8 +295,8 @@ export_timeline_on(const ExportRequest& request, oma::gpu::Device* device,
             // The GPU encodes BT.709 RGBA8 and the encoder reads it back: one 8-bit readback per
             // frame, the documented exception for export until a hardware encoder takes GPU
             // frames (M12 transfer baseline), overlapped with encoding the previous frame.
-            auto pixels =
-                render_gpu(*gpu, **view, inputs, (*writer)->takes_nv12(), surfaces.get(), st);
+            auto pixels = render_gpu(*gpu, **view, inputs, (*writer)->takes_nv12(), surfaces.get(),
+                                     st, k == request.fail_surface_at);
             if (!pixels && surfaces && pixels.error().code() != oma::ErrorCode::DeviceLost) {
                 // The surfaces failed but the device works: read this frame and the rest back.
                 oma::log_warn(oma::Category::Encode, "export: encoder surfaces failed at frame {}: {}",
