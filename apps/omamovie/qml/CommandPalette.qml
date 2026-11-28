@@ -136,7 +136,9 @@ Popup {
                         onClicked: palette.record(row.index)
                         ToolTip.visible: hovered
                         ToolTip.text: "Change the shortcut (Ctrl+Enter)" +
-                                      (row.modelData.keys !== row.modelData.defaultKeys
+                                      (row.modelData.takenBy !== ""
+                                       ? " · " + row.modelData.defaultKeys + " is used by " + row.modelData.takenBy
+                                       : row.modelData.keys !== row.modelData.defaultKeys
                                        ? " · default: " + (row.modelData.defaultKeys || "none") : "")
                     }
                     Button {

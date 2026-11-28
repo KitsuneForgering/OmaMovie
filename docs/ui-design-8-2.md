@@ -23,6 +23,14 @@
 - *Not assigned yet* (their features do not exist): `/`, `S`, `I`/`O`, `X`, `Ctrl+D`, `M`, the tool keys, the library's `F`/`U`/`Ctrl+F`. Each gets its key when its feature lands, through the same registry.
 - Accessibility beyond keyboard reach (screen readers, sticky keys) was not tested.
 
+**Presets ([ADR-0024](adr/0024-editor-presets.md)).** The registry layers declared key → preset →
+the person's override and is tested with a made-up table (`tests/app/test_shortcut_presets.cpp`,
+2026-11-28). No preset is registered in the app and there is no control to choose one yet. Decided
+for the Premiere Pro preset (2026-11-28): the command palette moves to `Ctrl+Shift+P`, because
+`Ctrl+K` splits there; `Delete` and `Shift+Delete` follow Premiere's meaning if its documentation
+confirms them as the reverse of ours, and switching to the preset says so. Its table still has to
+be checked against Adobe's documentation, with source and date.
+
 ### 8.2 Command palette (`Ctrl+K`)
 - Lists **every** app action, searchable by name ("speed 50%", "export 1080p", "add marker").
 - It is disclosure "level 3": any capability is reachable without an on-screen button.

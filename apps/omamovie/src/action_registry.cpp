@@ -13,6 +13,7 @@
 namespace {
 
 constexpr auto kGroup = "shortcuts";
+constexpr auto kPreset = "preset/active";
 
 // One canonical spelling, so "ctrl+b" and "Ctrl+B" are the same shortcut and conflicts compare
 // equal. An empty result for non-empty input means Qt could not parse it.
@@ -48,7 +49,6 @@ void ActionRegistry::attach(QObject* registry) {
     entries_.clear();
     recent_.clear();
     if (registry == nullptr) return;
-    const QSettings settings(settings_file_, QSettings::IniFormat);
     const QMetaObject* meta = registry->metaObject();
     for (int i = meta->propertyOffset(); i < meta->propertyCount(); ++i) {
         auto* action = meta->property(i).read(registry).value<QObject*>();
@@ -56,14 +56,21 @@ void ActionRegistry::attach(QObject* registry) {
         if (action == nullptr || action->property("keys").metaType().id() != QMetaType::QString) {
             continue;
         }
+        const QString declared = action->property("keys").toString();
         Entry entry{.id = QString::fromLatin1(meta->property(i).name()), .action = action,
-                    .defaults = action->property("keys").toString()};
-        const QString key = QStringLiteral("%1/%2").arg(QLatin1String(kGroup), entry.id);
-        if (settings.contains(key)) apply(entry, settings.value(key).toString());
+                    .declared = declared, .defaults = declared, .taken_by = {}};
         action->setProperty("omaActionId", entry.id);
         QObject::connect(action, SIGNAL(triggered(QObject*)), this, SLOT(recordTriggered()));
         entries_.push_back(std::move(entry));
     }
+    // A saved preset that no longer exists, or no longer fits the actions, falls back to the
+    // declared keys; the saved choice is left for a version that has it.
+    preset_ = QSettings(settings_file_, QSettings::IniFormat).value(QLatin1String(kPreset)).toString();
+    if (!presets_.contains(preset_) || !resolveDefaults(presets_.value(preset_)).isEmpty()) {
+        preset_.clear();
+        resolveDefaults({});
+    }
+    resolveKeys();
     emit attached();
     emit changed();
 }
@@ -86,6 +93,77 @@ void ActionRegistry::apply(Entry& entry, const QString& keys) {
     if (entry.action) entry.action->setProperty("keys", keys);
 }
 
+void ActionRegistry::addPreset(const QString& name, Preset keys) {
+    presets_.insert(name, std::move(keys));
+}
+
+QString ActionRegistry::preset() const { return preset_; }
+
+QString ActionRegistry::resolveDefaults(const Preset& preset) {
+    for (auto it = preset.cbegin(); it != preset.cend(); ++it) {
+        if (find(it.key()) == nullptr) return QStringLiteral("Unknown action “%1”").arg(it.key());
+        if (!it.value().isEmpty() && canonical(it.value()).isEmpty())
+            return QStringLiteral("Not a valid shortcut: “%1”").arg(it.value());
+    }
+    QStringList claimed;
+    for (auto it = preset.cbegin(); it != preset.cend(); ++it) {
+        const QString keys = canonical(it.value());
+        if (keys.isEmpty()) continue;
+        if (claimed.contains(keys)) return QStringLiteral("The preset uses %1 twice").arg(keys);
+        claimed.append(keys);
+    }
+    for (Entry& entry : entries_) {
+        const auto named = preset.constFind(entry.id);
+        if (named != preset.cend()) {
+            entry.defaults = canonical(named.value());
+        } else {
+            // Unnamed actions may share a declared key (never enabled together).
+            entry.defaults = claimed.contains(canonical(entry.declared)) ? QString() : entry.declared;
+        }
+    }
+    return {};
+}
+
+void ActionRegistry::resolveKeys() {
+    const QSettings settings(settings_file_, QSettings::IniFormat);
+    const auto saved = [](const Entry& entry) {
+        return QStringLiteral("%1/%2").arg(QLatin1String(kGroup), entry.id);
+    };
+    QHash<QString, QString> overridden; // canonical keys → text of the action that holds them
+    for (const Entry& entry : entries_) {
+        if (!entry.action || !settings.contains(saved(entry))) continue;
+        const QString keys = canonical(settings.value(saved(entry)).toString());
+        if (!keys.isEmpty()) overridden.insert(keys, entry.action->property("text").toString());
+    }
+    for (Entry& entry : entries_) {
+        entry.taken_by.clear();
+        if (settings.contains(saved(entry))) {
+            apply(entry, settings.value(saved(entry)).toString());
+            continue;
+        }
+        entry.taken_by = overridden.value(canonical(entry.defaults));
+        apply(entry, entry.taken_by.isEmpty() ? entry.defaults : QString());
+    }
+}
+
+QString ActionRegistry::setPreset(const QString& name) {
+    if (!name.isEmpty() && !presets_.contains(name)) return QStringLiteral("Unknown preset");
+    // resolveDefaults() changes nothing when it refuses.
+    if (const QString why = resolveDefaults(presets_.value(name)); !why.isEmpty()) return why;
+    preset_ = name;
+    {
+        QSettings settings(settings_file_, QSettings::IniFormat);
+        if (name.isEmpty()) {
+            settings.remove(QLatin1String(kPreset));
+        } else {
+            settings.setValue(QLatin1String(kPreset), name);
+        }
+    }
+    resolveKeys();
+    emit changed();
+    return {};
+}
+
 QString ActionRegistry::remap(const QString& id, const QString& keys) {
     Entry* entry = find(id);
     if (entry == nullptr) return QStringLiteral("Unknown action");
@@ -99,14 +177,16 @@ QString ActionRegistry::remap(const QString& id, const QString& keys) {
             }
         }
     }
-    apply(*entry, wanted);
-    QSettings settings(settings_file_, QSettings::IniFormat);
-    const QString key = QStringLiteral("%1/%2").arg(QLatin1String(kGroup), id);
-    if (wanted == canonical(entry->defaults)) {
-        settings.remove(key);
-    } else {
-        settings.setValue(key, wanted);
+    {
+        QSettings settings(settings_file_, QSettings::IniFormat);
+        const QString key = QStringLiteral("%1/%2").arg(QLatin1String(kGroup), id);
+        if (wanted == canonical(entry->defaults)) {
+            settings.remove(key);
+        } else {
+            settings.setValue(key, wanted);
+        }
     }
+    resolveKeys();
     emit changed();
     return {};
 }
@@ -114,16 +194,15 @@ QString ActionRegistry::remap(const QString& id, const QString& keys) {
 void ActionRegistry::reset(const QString& id) {
     Entry* entry = find(id);
     if (entry == nullptr) return;
-    apply(*entry, entry->defaults);
-    QSettings settings(settings_file_, QSettings::IniFormat);
-    settings.remove(QStringLiteral("%1/%2").arg(QLatin1String(kGroup), id));
+    QSettings(settings_file_, QSettings::IniFormat)
+        .remove(QStringLiteral("%1/%2").arg(QLatin1String(kGroup), id));
+    resolveKeys();
     emit changed();
 }
 
 void ActionRegistry::resetAll() {
-    for (Entry& entry : entries_) apply(entry, entry.defaults);
-    QSettings settings(settings_file_, QSettings::IniFormat);
-    settings.remove(QLatin1String(kGroup));
+    QSettings(settings_file_, QSettings::IniFormat).remove(QLatin1String(kGroup));
+    resolveKeys();
     emit changed();
 }
 
@@ -177,6 +256,7 @@ QVariantList ActionRegistry::search(const QString& query) const {
                                 {QStringLiteral("text"), hit.text},
                                 {QStringLiteral("keys"), hit.entry->action->property("keys")},
                                 {QStringLiteral("defaultKeys"), hit.entry->defaults},
+                                {QStringLiteral("takenBy"), hit.entry->taken_by},
                                 {QStringLiteral("enabled"), hit.entry->action->property("enabled")}});
     }
     return rows;
