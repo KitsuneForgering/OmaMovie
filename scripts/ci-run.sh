@@ -8,7 +8,7 @@ arg1=${2:-}
 arg2=${3:-}
 # The release stage installs what the package needs (no development tools): it proves the
 # PKGBUILD's depends/makedepends/checkdepends are enough to build and test what ships.
-deps_flags=""
+deps_flags="--no-rc"
 [[ $task == release ]] && deps_flags="--no-dev"
 docker run --rm --cap-add SYS_PTRACE \
     -e OMA_CI_TASK="$task" -e OMA_CI_ARG1="$arg1" -e OMA_CI_ARG2="$arg2" -e OMA_CI_DEPS="$deps_flags" \

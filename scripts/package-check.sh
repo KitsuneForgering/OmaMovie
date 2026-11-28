@@ -25,7 +25,7 @@ podman run --rm -v "$repo:/src:ro,Z" -v "$out:/out:Z" "$image" bash -euo pipefai
 # container. The smoke reads tests/fixtures/generated relative to its working directory.
 podman run --rm -v "$repo:/src:ro,Z" -v "$out:/out:Z" "$image" bash -euo pipefail -c '
   pacman -Syu --noconfirm --needed sway vulkan-swrast libcap >/dev/null
-  pacman -U --noconfirm /out/omamovie-git-r*-x86_64.pkg.tar.zst >/dev/null
+  pacman -U --noconfirm /out/omamovie-git-[!d]*-x86_64.pkg.tar.zst >/dev/null
   test -x /usr/bin/omamovie
   test -s /usr/share/omamovie/qml/Main.qml
   test -s /usr/share/omamovie/qml/WelcomeTour.qml

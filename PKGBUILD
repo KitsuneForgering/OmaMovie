@@ -7,6 +7,7 @@
 #   makedepends   what building the package needs
 #   checkdepends  what `make test` needs inside check()
 #   _devdepends   development-only tools (spikes, lint, diagnostics); never part of the package
+#   _rcdepends    release-candidate gate tools, run by hand; CI does not install them
 #
 # Move a package from _devdepends to depends/makedepends when shipped code starts using it.
 
@@ -55,6 +56,12 @@ _devdepends=(
     'vulkan-validation-layers'  # validate synchronization in spikes and libs/gpu
     'libva-utils'               # vainfo (S1)
     'libplacebo'                # S6 (also an ffmpeg dependency; not linked by shipped code)
+)
+
+_rcdepends=(
+    'podman'                    # scripts/package-check.sh: clean build, install and smoke
+    'mlt'                       # melt: same-machine comparison in scripts/rc-validation.sh
+    'python'                    # tools/bench helpers that rc-validation.sh runs
 )
 
 source=("${pkgname}::git+${url}.git")
