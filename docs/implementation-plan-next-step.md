@@ -2,12 +2,31 @@
 
 **First executable action for M12 (post-v0.1 architecture): finish the transfer baseline.**
 The [first instrumented run](Research/evidence/2026-10-15-export-transfer-baseline.md)
-already counts software compositor inputs, NV12 readbacks, writer row copies and VA-API
-uploads on 1080p60 and 4K Intel exports. Next split `read_nv12()` into GPU conversion,
-queue wait and host-copy timings; measure actual compositor staging, process CPU/frame,
-memory/GPU use and downgrade reasons; repeat the same fixtures under controlled load with
-independent frame/audio fidelity checks. Only then compare a GPU-native encoder-input
-pilot. This remains a baseline task, not a zero-copy claim. See [M12](implementation-plan-m12-gpu-export-architecture.md).
+counted software compositor inputs, NV12 readbacks, writer row copies and VA-API uploads.
+The [newer phase split](Research/evidence/2026-10-16-export-transfer-phases.md) now also
+records GPU conversion timestamps, fence wait, mapped host copy, staging rows, process CPU
+and downgrade path on one 1080p60 and one 4K23.976 Intel run. [Three repeats with GPU
+use](Research/evidence/2026-10-19-export-transfer-repeats.md) (2026-10-19) add peak RSS,
+process CPU/frame, DRM engine busy time and GPU-resident memory: the 4K median is 9.5 s,
+the render engine is busy about 56% of wall time and the process uses about five cores,
+so the staged 4K export is mostly CPU-bound. Decode and upload, not render, drove the
+1.5× spread. Hardware decode for export ([A/B](Research/evidence/2026-10-19-export-hardware-decode.md),
+proposed [ADR-0022](adr/0022-export-hardware-decode.md)) then cut 4K CPU per frame from
+272 to 43 ms with pixel-identical output. The GPU-native compositor-output → VA-API encoder
+input has since been piloted (proposed [ADR-0023](adr/0023-gpu-native-encoder-input.md);
+FFmpeg's frame mapping was refused by iHD, so frames are written into imported encoder
+surfaces) behind `ExportRequest::gpu_input`, off by default. On Intel it gave byte-identical
+movies on every fixture measured, including layered and effect scenes at 1080p, 4K and
+1080p60, with 9–11% less wall time where the hand-off was on the critical path, a tie where
+the export is render-bound, and 35–64% less CPU
+([layers, effects, 4K, 60 fps](Research/evidence/2026-10-21-gpu-input-layers-effects.md)).
+The staged route itself lost its writer row copy (4K CPU 16.1 → 13.95 ms/frame,
+[A/B](Research/evidence/2026-10-21-va-upload-borrowed-nv12.md)) and now sites chroma left as
+it is tagged ([evidence](Research/evidence/2026-10-22-export-chroma-siting.md)). Open before
+making the GPU-native input the default: a test of the surface-failure fallback (the device
+working, its surfaces not), other vendors, and the maintainer's acceptance of ADR-0023. This
+remains post-v0.1 and not a zero-copy claim; see
+[M12](implementation-plan-m12-gpu-export-architecture.md).
 
 **v0.1 RC order:** settle the supported Intel/software scope → packaging and recovery
 → required CI gates on the final SHA → final automated regression/stress pass → feature
@@ -30,9 +49,16 @@ regressions in interaction come before new breadth.
 0. **Paused hardware scrub (M11) — done 2026-10-14:** paused hardware frames decode on their
    own job worker with latest-request-wins; UI gap p95 221 → 12 ms at 1080p, 1323 → 12 ms at 4K
    ([async milestone](implementation-plan-async-interactive.md), ADR-0020). Left: the 4K
-   composite still runs in Qt's sync phase (~11 ms).
+   composite still runs in Qt's sync phase: `--m4-audit a2160.mp4 8` on 2026-10-22 (`e987f34`,
+   two runs) read composite p50 6.5 ms, p99 10.0–10.4 ms, no drops after the 2 s settle; the
+   earlier ~11 ms is now the p99. Three-layer 4K scenes read p50 4.2, p99 10–13 ms
+   ([audit](Research/evidence/2026-10-22-three-layer-playback-audit.md)).
 0. **5,000-clip edits (M6):** fixed 2026-10-14 (QML bindings reading the whole clip list for its
-   length; p95 now 33–93 ms). Keep the audit's raw samples; an intermittent ~90 ms split sample remains unexplained.
+   length; p95 now 33–93 ms). The intermittent long split sample is explained (2026-10-21,
+   [rerun](Research/evidence/2026-10-20-timeline-5000-rerun.md)): the audit's fresh cache made Mesa
+   compile the viewer compositor's pipelines on the first composite, inside Qt's sync; with a
+   warm shader cache no edit exceeded 100 ms in five runs. Left by decision: a 0.3-1 s freeze at the
+   first viewer frame of the first launch after an install or driver update (pipeline cache cold).
 
 1. **Enforce the existing CI (M10):** a repository ruleset now protects `master`
    (2026-10-15): PR, linear history, resolved review threads, no force push/deletion,
@@ -78,5 +104,8 @@ The 5,000-clip design (incremental model, level of detail) is not in question, b
 2026-10-06 numbers no longer hold; a timeline index or pooling rewrite still needs a profile.
 For test/property and long-form expansion, follow the
 [ranked engineering tasks](analysis/omamovie-2026-10-12-priorities.md).
+Per-frame track and media-ID lookups were measured below 1% of a 60 fps frame up to
+64 tracks and 2,000 media entries; no index is planned
+([lookup scaling evidence](Research/evidence/2026-10-19-evaluate-lookup-scaling.md)).
 
 [← Implementation plan](implementation-plan.md)

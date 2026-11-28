@@ -20,6 +20,7 @@ Tractor tractor_of(const xml::Element& e, const Document& doc) {
         if (c.name == "track")
             t.tracks.push_back({.producer = std::string(c.attribute("producer")),
                                 .audio = c.attribute("hide") == "video",
+                                .off = c.attribute("hide") == "both",
                                 .in = frames_of(c.attribute("in"), doc).value_or(0),
                                 .out = frames_of(c.attribute("out"), doc).value_or(-1)});
         else if (c.name == "transition" || c.name == "filter")
@@ -42,18 +43,6 @@ ir::Opaque opaque(const xml::Element& e) {
         if (c.name == "property")
             o.fields.emplace_back(std::string(c.attribute("name")), c.text);
     return o;
-}
-
-bool is_a(const ir::Opaque& o, std::string_view element) {
-    return std::ranges::any_of(
-        o.fields, [&](const auto& f) { return f.first == "element" && f.second == element; });
-}
-
-void issue(ir::ImportReport& r, std::string object, std::string reason, std::string impact) {
-    r.issues.push_back({.object = std::move(object),
-                        .reason = std::move(reason),
-                        .level = ir::SupportLevel::Edits,
-                        .impact = std::move(impact)});
 }
 
 } // namespace oma::importers::mlt

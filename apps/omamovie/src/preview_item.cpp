@@ -138,10 +138,12 @@ bool PreviewItem::composite() {
         inputs.push_back(
             {.frame = p.frame.get(), .color = p.color, .rotation = p.rotation, .sample_aspect = p.sample_aspect});
     }
+    const auto rendering = std::chrono::steady_clock::now();
     if (auto r = compositor_->render(graph, inputs); !r) {
         oma::log_error(oma::Category::Compositor, "viewer render: {}", r.error().summary());
         return false;
     }
+    const auto encoding = std::chrono::steady_clock::now();
     auto encoded = compositor_->encode_display();
     if (!encoded) {
         oma::log_error(oma::Category::Compositor, "viewer display transform: {}", encoded.error().summary());
@@ -154,6 +156,15 @@ bool PreviewItem::composite() {
     last_composited_frame_.store(f.frame, std::memory_order_release);
     presented_.fetch_add(1, std::memory_order_relaxed);
     const auto now = std::chrono::steady_clock::now();
+    if (const auto ms = [](auto span) { return std::chrono::duration<double, std::milli>(span).count(); };
+        ms(now - started) > 50) {
+        // It runs in Qt's scene-graph sync, with the UI thread waiting: say where a long one went.
+        oma::log_warn(oma::Category::Compositor,
+                      "viewer composite {:.1f} ms (setup {:.1f}, render {:.1f}, display encode {:.1f}), "
+                      "{} layers, {}x{}",
+                      ms(now - started), ms(rendering - started), ms(encoding - rendering), ms(now - encoding),
+                      inputs.size(), graph.width, graph.height);
+    }
     const std::int64_t now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count();
     {
         constexpr std::size_t kMaxSamples = 1 << 16;

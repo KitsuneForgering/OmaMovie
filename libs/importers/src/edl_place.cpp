@@ -23,6 +23,15 @@ void place(Build& b, const Event& e, const std::string& name) {
     }
     if (e.rec_in > cursor)
         track.items.emplace_back(ir::Gap{.duration = at(e.rec_in - cursor)});
+    if ((e.reel == "BL" || e.reel == "BLK") && e.source_file.empty()) { // CMX 3600 black
+        if (e.kind != "C")
+            issue(b.out.report, e.number,
+                  std::format("transition {} to black not imported", e.kind),
+                  "a hard cut to black; the event's length is kept");
+        track.items.emplace_back(ir::Gap{.duration = at(e.rec_out - e.rec_in)});
+        cursor = e.rec_out;
+        return;
+    }
     if (e.kind == "D") {
         track.items.emplace_back(ir::Transition{.kind = "SMPTE_Dissolve",
                                                 .in_offset = at(0),
@@ -33,24 +42,7 @@ void place(Build& b, const Event& e, const std::string& name) {
         issue(b.out.report, e.number, std::format("transition {} not imported", e.kind),
               "a hard cut; the event's length is kept");
     }
-    const std::string target = !e.source_file.empty() ? e.source_file
-                               : !e.clip_name.empty() ? e.clip_name
-                                                      : e.reel;
-    auto [m, fresh] = b.media.try_emplace(target, std::format("m{}", b.media.size() + 1));
-    if (fresh)
-        b.out.timeline.media.push_back(
-            {.id = m->second, .target = target, .available = {}, .unsupported = {}});
-    ir::Clip clip{.name = e.clip_name.empty() ? e.reel : e.clip_name,
-                  .media = m->second,
-                  .source = *TimeRange::make(at(e.src_in), at(e.src_out - e.src_in)),
-                  .unsupported = {}};
-    for (const std::string& note : e.notes) {
-        clip.unsupported.push_back(note_of(e, note));
-        issue(b.out.report, e.number,
-              note.starts_with("M2") ? "speed change (M2) not imported" : "comment kept",
-              note.starts_with("M2") ? "plays at normal speed; length kept" : "kept in the import");
-    }
-    track.items.emplace_back(std::move(clip));
+    track.items.emplace_back(clip_of(b, e));
     cursor = e.rec_out;
 }
 

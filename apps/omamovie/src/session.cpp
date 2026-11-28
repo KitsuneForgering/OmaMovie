@@ -98,7 +98,6 @@ QString timingLabel(const tl::TimeMap& map) {
 
 constexpr int kNoticeMs = 3500;
 constexpr std::int64_t kStillSeconds = 4; // default length of a picture on the storyline
-const auto kSequenceAudioRate = oma::SampleRate::make(48000).value();
 
 struct ExportChoice {
     const char* id;
@@ -185,6 +184,7 @@ Session::~Session() {
 void Session::setSilent(bool silent) { audio_.set_silent(silent); }
 void Session::setNotifications(bool on) { notifications_ = on; }
 void Session::setExportEncoder(const QString& choice) { export_encoder_ = choice; }
+void Session::setExportDecode(const QString& choice) { export_decode_ = choice; }
 void Session::setOutputMuted(bool muted) { audio_.set_muted(muted); }
 float Session::takeAudioPeak() { return audio_.take_peak(); }
 bool Session::audioRunning() const { return audio_.running(); }
@@ -193,6 +193,10 @@ std::uint64_t Session::cacheBytes() const { return thumbnail_cache_.size() + wav
 std::int64_t Session::audibleSample() const { return audio_.audible_sample(); }
 std::int64_t Session::audioUnderruns() const { return audio_.underruns(); }
 std::int64_t Session::droppedVideoFrames() const { return scheduler_.dropped(); }
+
+std::int64_t Session::lateVideoFrames() const { return scheduler_.late(); }
+
+std::int64_t Session::skippedVideoFrames() const { return scheduler_.skipped(); }
 double Session::lastRestartMs() const { return last_restart_ms_; }
 
 std::pair<std::vector<double>, std::vector<double>> Session::takeTickTimings() {
@@ -1381,7 +1385,7 @@ void set_scalar(std::vector<tl::ScalarKey>& keys, float& constant, const std::op
 // Adds a key at `at` holding the value shown there, or removes the one there; the last one
 // removed leaves its value as the constant, so nothing jumps.
 void toggle_scalar(std::vector<tl::ScalarKey>& keys, float& constant, const oma::RationalTime& at) {
-    const double shown = keys.empty() ? constant : tl::scalar_at(keys, at);
+    const double shown = keys.empty() ? static_cast<double>(constant) : tl::scalar_at(keys, at);
     const auto it = std::ranges::lower_bound(keys, at, std::less{}, &tl::ScalarKey::at);
     if (it != keys.end() && it->at == at) {
         if (keys.size() == 1) constant = static_cast<float>(it->value);
@@ -1404,7 +1408,9 @@ void Session::setClipAudio(double gain, double fadeIn, double fadeOut, bool mute
     // The drawer sends the volume with every fade or mute change: an unchanged volume must not
     // add a key at the playhead (dB round trips through the slider are not exact).
     const auto at = keyTime(*c);
-    const double shown = audio.gain_keys.empty() || !at ? audio.gain : tl::scalar_at(audio.gain_keys, *at);
+    const double shown = audio.gain_keys.empty() || !at
+                             ? static_cast<double>(audio.gain)
+                             : tl::scalar_at(audio.gain_keys, *at);
     if (std::abs(gain - shown) > 1e-4) set_scalar(audio.gain_keys, audio.gain, at, std::clamp(gain, 0.0, 4.0));
     audio.fade_in = editor_->timeline().at(in * ticksPerFrame());
     audio.fade_out = editor_->timeline().at(out * ticksPerFrame());
@@ -1867,6 +1873,11 @@ void Session::exportMovie(const QUrl& url, const QString& profile) {
                           .encoder = export_encoder_ == QLatin1String("hardware")   ? ExportRequest::Encoder::Hardware
                                      : export_encoder_ == QLatin1String("software") ? ExportRequest::Encoder::Software
                                                                                     : ExportRequest::Encoder::Auto,
+                          .decode = export_decode_ == QLatin1String("hardware")   ? ExportRequest::Decode::Hardware
+                                    : export_decode_ == QLatin1String("software") ? ExportRequest::Decode::Software
+                                                                                  : ExportRequest::Decode::Auto,
+                          // Pilot switch for proposed ADR-0023 until it is accepted: no setting yet.
+                          .gpu_input = qEnvironmentVariableIsSet("OMA_EXPORT_GPU_INPUT"),
                           .profile = choice->profile};
     const auto cues = caption_io::cues(request.timeline);
     const std::optional<std::string> captions = cues.empty() ? std::nullopt
@@ -3262,8 +3273,7 @@ void Session::startPlayback() {
     if (preview_ != nullptr && preview_quality_ == PreviewQuality::Auto) {
         preview_->setScale(1.0); // each playback starts at full resolution
     }
-    adapt_shown_ = 0;
-    adapt_dropped_base_ = scheduler_.dropped();
+    adapt_.restart(scheduler_.dropped());
     scheduler_.start(timeline, paths_, luts_, canvas_width_, canvas_height_, ticksPerFrame(),
                      play_from_frame_, speed_, source ? source_frames_ - 1 : lastFrame());
     last_restart_ms_ = static_cast<double>(restart.nsecsElapsed()) / 1e6;
@@ -3335,8 +3345,7 @@ void Session::setPreviewQuality(const QString& quality) {
     } else {
         preview_quality_ = quality == QLatin1String("full") ? PreviewQuality::Full : PreviewQuality::Auto;
         preview_->setScale(1.0); // automatic starts at full and lowers only after drops
-        adapt_shown_ = 0;
-        adapt_dropped_base_ = scheduler_.dropped();
+        adapt_.restart(scheduler_.dropped());
     }
     requestFrame();
 }
@@ -3347,27 +3356,19 @@ void Session::setRecordingsFolderOverride(const QString& folder) {
     refreshRecordings();
 }
 
-// M4 adaptive preview (default; OMA_PREVIEW_SCALE=1 keeps full resolution, 0.5 fixes half): when
-// more than 2% of the frames due over two seconds were dropped, composite at half resolution for
-// the rest of this playback. The picture's framing, the timeline and export never change.
+// M4 adaptive preview (default; OMA_PREVIEW_SCALE=1 keeps full resolution, 0.5 fixes half): the
+// rule is PreviewAdapt's. The picture's framing, the timeline and export never change.
 // ------------------------------------------------------------------- playback loop (adaptive preview quality, tick)
 
 void Session::adaptPreview() {
     if (preview_ == nullptr || preview_quality_ != PreviewQuality::Auto || preview_->scale() < 1.0) {
         return;
     }
-    constexpr std::int64_t kWindowFrames = 120;
-    if (++adapt_shown_ < kWindowFrames) {
-        return;
-    }
-    const std::int64_t dropped = scheduler_.dropped() - adapt_dropped_base_;
-    if (dropped * 50 > adapt_shown_) {
+    if (adapt_.shown(scheduler_.dropped())) {
         preview_->setScale(0.5);
-        oma::log_info(oma::Category::Playback, "preview at half resolution: {} of {} frames dropped", dropped,
-                      adapt_shown_ + dropped);
+        oma::log_info(oma::Category::Playback, "preview at half resolution: {} of {} frames dropped",
+                      adapt_.window_dropped(), adapt_.window_shown() + adapt_.window_dropped());
     }
-    adapt_shown_ = 0;
-    adapt_dropped_base_ = scheduler_.dropped();
 }
 
 void Session::onTick() {

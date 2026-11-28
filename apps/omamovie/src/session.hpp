@@ -6,6 +6,7 @@
 #include "clip_list_model.hpp"
 #include "recent_projects.hpp"
 #include "frame_source.hpp"
+#include "preview_adapt.hpp"
 #include "video_scheduler.hpp"
 #include "viewer_frame.hpp"
 #include "waveform_store.hpp"
@@ -43,6 +44,9 @@
 #include <vector>
 
 class PreviewItem;
+
+// The sequence's audio rate: the mixer, the audio device and export all run at it.
+inline const auto kSequenceAudioRate = oma::SampleRate::make(48000).value();
 
 // The bridge between QML and the editing engine (CLAUDE.md §10–§11): the media library, the
 // M5 timeline Editor (every edit a command, with undo/redo), the playhead and the viewer.
@@ -170,6 +174,7 @@ public:
     void setNotifications(bool on);
     // From Settings: "auto", "hardware" or "software" for the next exports.
     void setExportEncoder(const QString& choice);
+    void setExportDecode(const QString& choice); // auto, hardware or software (Settings, per run)
     void setOutputMuted(bool muted);
     [[nodiscard]] float takeAudioPeak();
     [[nodiscard]] bool audioRunning() const;
@@ -184,6 +189,9 @@ public:
     [[nodiscard]] std::int64_t audibleSample() const;
     [[nodiscard]] std::int64_t audioUnderruns() const;
     [[nodiscard]] std::int64_t droppedVideoFrames() const;
+    // Playback frames queued already due, and never prepared because the clock passed them.
+    [[nodiscard]] std::int64_t lateVideoFrames() const;
+    [[nodiscard]] std::int64_t skippedVideoFrames() const;
     // How long the last playback (re)start held the UI thread, in milliseconds (M4 audit).
     [[nodiscard]] double lastRestartMs() const;
     // Paused-viewer seeks stopped by a newer request: milliseconds from that request to the
@@ -725,8 +733,7 @@ private:
     PreviewQuality preview_quality_ = PreviewQuality::Auto;
     bool preview_quality_from_env_ = false;
     QString recordings_override_;
-    std::int64_t adapt_shown_ = 0;
-    std::int64_t adapt_dropped_base_ = 0;
+    PreviewAdapt adapt_;
     void adaptPreview();
     std::vector<double> tick_ms_;
     std::vector<double> tick_gap_ms_;
@@ -820,6 +827,7 @@ private:
     bool warned_silent_ = false;
     bool notifications_ = false; // the app opts in (main.cpp); tests and audits stay quiet
     QString export_encoder_ = QStringLiteral("auto");
+    QString export_decode_ = QStringLiteral("auto");
     QVariantList filter_previews_;
     unsigned previews_ = 0; // filter preview requests, so a stale result is dropped
     oma::JobHandle previews_job_;

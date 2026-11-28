@@ -11,6 +11,8 @@ Result<ir::Track> track_of(Object t, ir::Timeline& tl, Context& c) {
     ir::Track track;
     track.name = text(t, "name");
     track.kind = text(t, "kind") == "Audio" ? ir::TrackKind::Audio : ir::TrackKind::Video;
+    report_container(t, "track", track.name, c);
+    track.off = disabled(t);
     simdjson::dom::array children;
     if (t["children"].get(children) != simdjson::SUCCESS)
         return track;
@@ -27,6 +29,7 @@ Result<ir::Track> track_of(Object t, ir::Timeline& tl, Context& c) {
         else
             track.unsupported.push_back(opaque(e, text(o, "name")));
     }
+    report_trim(t, track, c);
     return track;
 }
 } // namespace
@@ -38,6 +41,7 @@ Result<void> read_stack(Object top, Imported& out, Context& c) {
         stack["children"].get(children) != simdjson::SUCCESS)
         return make_error(ErrorCode::InvalidData, Category::Importer, "timeline has no track stack",
                           out.timeline.name);
+    report_container(stack, "stack", text(stack, "name"), c);
     for (Element const e : children) {
         Object o;
         if (e.get(o) == simdjson::SUCCESS && schema_of(o).starts_with("Track.")) {
@@ -51,6 +55,7 @@ Result<void> read_stack(Object top, Imported& out, Context& c) {
         c.issue(kept.original_id, std::format("{} in the top stack is not imported", kept.schema),
                 "kept in the import; nested stacks are not flattened");
     }
+    trust_available(out.timeline, c);
     if (auto valid = ir::validate(out.timeline); !valid)
         return std::unexpected(valid.error());
     out.report.reached = ir::SupportLevel::Edits;

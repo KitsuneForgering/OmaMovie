@@ -10,7 +10,16 @@ import tempfile
 from pathlib import Path
 
 CUTS = [(400, 40), (24, 72), (200, 60), (0, 12), (300, 72)]
+SPEED_SOURCE = 400  # the speed scene: source frames 0-399 at 2x, 200 output frames
 RATE = 24000 / 1001
+# The dissolve scene: source 0-251, then 288-478, mixed over output frames 228-251 (centred on
+# the cut at 240, where source 300 starts). OmaMovie mixes in linear light (ADR-0006), FFmpeg's
+# xfade and melt's luma on coded values, so mixed frames get their own, lower floor; a mix one
+# frame early or late measured about 24 dB, below it.
+DISSOLVE = (228, 24, 288)  # first mixed output frame, length, source frame where b starts
+DISSOLVE_FRAMES = 419
+MIXED_FLOOR = 30
+CHROMA_FLOOR = 30
 
 
 def command(*args):
@@ -32,6 +41,14 @@ def frame_count(video):
 def expected_filter(scene, count):
     if scene == "whole":
         return f"[1:v]trim=end_frame={count},setpts=PTS-STARTPTS[e]"
+    if scene == "speed":  # every second source frame, in order
+        return (f"[1:v]trim=end_frame={SPEED_SOURCE},select='not(mod(n,2))',"
+                "setpts=N/(24000/1001)/TB[e]")
+    if scene == "dissolve":
+        at, length, b_in = DISSOLVE
+        return (f"[1:v]split[x][y];[x]trim=end_frame={at + length},setpts=PTS-STARTPTS[a];"
+                f"[y]trim=start_frame={b_in},setpts=PTS-STARTPTS[b];"
+                f"[a][b]xfade=transition=fade:duration={length / RATE}:offset={at / RATE}[e]")
     pieces = []
     labels = []
     for i, (start, length) in enumerate(CUTS):
@@ -51,20 +68,38 @@ def assert_picture(source, output, scene, count):
         command("ffmpeg", "-v", "error", "-i", str(output), "-i", str(source),
                 "-filter_complex", graph, "-f", "null", "-")
         scores = []
+        chroma = []
         for line in stats.read_text().splitlines():
-            score = next(part[7:] for part in line.split() if part.startswith("psnr_y:"))
-            scores.append(float(score))
+            fields = dict(part.split(":", 1) for part in line.split() if ":" in part)
+            scores.append(float(fields["psnr_y"]))
+            chroma.append((float(fields["psnr_u"]), float(fields["psnr_v"])))
     if len(scores) != count:
         raise AssertionError(f"picture: compared {len(scores)} frames, expected {count}")
-    worst = min(scores)
+    mixed = range(DISSOLVE[0], DISSOLVE[0] + DISSOLVE[1]) if scene == "dissolve" else range(0)
+    for at in mixed:
+        if math.isnan(scores[at]) or scores[at] < MIXED_FLOOR:
+            raise AssertionError(f"picture: mixed frame {at} luma PSNR {scores[at]:.2f} dB, "
+                                 f"minimum {MIXED_FLOOR} dB")
+    worst = min(score for at, score in enumerate(scores) if at not in mixed)
     if math.isnan(worst) or worst < 35:
         raise AssertionError(f"picture: worst luma PSNR {worst:.2f} dB, minimum 35 dB")
-    return worst
+    # Chroma too: a luma-only check missed colour sited half a pixel off (2026-10-22). The floor
+    # catches gross errors (swapped or missing Cb/Cr); the means are for comparing editors.
+    unmixed = [uv for at, uv in enumerate(chroma) if at not in mixed]
+    worst_uv = min(min(uv) for uv in unmixed)
+    if math.isnan(worst_uv) or worst_uv < CHROMA_FLOOR:
+        raise AssertionError(f"picture: worst chroma PSNR {worst_uv:.2f} dB, "
+                             f"minimum {CHROMA_FLOOR} dB")
+    mean_u = sum(u for u, _ in unmixed) / len(unmixed)
+    mean_v = sum(v for _, v in unmixed) / len(unmixed)
+    return worst, worst_uv, mean_u, mean_v
 
 
-def decoded_audio(path):
+def decoded_audio(path, speed=1):
+    # At 2x both editors resample, so pitch follows speed: the source read at twice its rate.
+    rate = ["-af", f"asetrate={48000 * speed},aresample=48000"] if speed != 1 else []
     pcm = command("ffmpeg", "-v", "error", "-i", str(path), "-map", "0:a:0",
-                  "-ac", "1", "-ar", "48000", "-f", "s16le", "-")
+                  "-ac", "1", *rate, "-ar", "48000", "-f", "s16le", "-")
     samples = array.array("h")
     samples.frombytes(pcm)
     return samples
@@ -97,14 +132,18 @@ def correlation(reference, actual, source_at, output_at):
 
 def assert_audio(source, output, scene, expected_seconds):
     samples = decoded_audio(output)
-    original = decoded_audio(source)
+    original = decoded_audio(source, 2 if scene == "speed" else 1)
     expected = round(expected_seconds * 48000)
     if abs(len(samples) - expected) > 4800:
         raise AssertionError(f"audio: {len(samples)} samples, expected {expected} ±4800")
     points = []
-    if scene == "whole":
+    if scene in ("whole", "speed"):
         points = [(fraction * expected_seconds, fraction * expected_seconds)
                   for fraction in (0.05, 0.5, 0.9)]
+    elif scene == "dissolve":  # away from the crossfade: a's frames, then b's (source = out + 60)
+        at, _, b_in = DISSOLVE
+        points = [(f / RATE, f / RATE) for f in (20, 110, 200)]
+        points += [((f + b_in - at) / RATE, f / RATE) for f in (280, 340, 400)]
     else:
         at = 0
         for start, length in CUTS:
@@ -128,8 +167,8 @@ def assert_audio(source, output, scene, expected_seconds):
 
 
 def main():
-    if len(sys.argv) != 4 or sys.argv[1] not in ("whole", "cuts"):
-        raise SystemExit("usage: assert_output.py whole|cuts SOURCE OUTPUT")
+    if len(sys.argv) != 4 or sys.argv[1] not in ("whole", "cuts", "speed", "dissolve"):
+        raise SystemExit("usage: assert_output.py whole|cuts|speed|dissolve SOURCE OUTPUT")
     scene, source, output = sys.argv[1:]
     source_video, _ = streams(source)
     video, audio = streams(output)
@@ -141,7 +180,8 @@ def main():
         if source_video.get(name) != value or video.get(name) != value:
             raise AssertionError(f"{name}: source={source_video.get(name)} "
                                  f"output={video.get(name)}, expected {value}")
-    count = frame_count(source_video) if scene == "whole" else sum(n for _, n in CUTS)
+    count = {"whole": frame_count(source_video), "speed": SPEED_SOURCE // 2,
+             "cuts": sum(n for _, n in CUTS), "dissolve": DISSOLVE_FRAMES}[scene]
     actual = frame_count(video)
     if actual != count:
         raise AssertionError(f"frames: {actual}, expected {count}")
@@ -154,9 +194,10 @@ def main():
         raise AssertionError(f"video duration: {video_seconds:.3f}, expected {expected_seconds:.3f}")
     if abs(audio_seconds - expected_seconds) > 0.1:
         raise AssertionError(f"audio duration: {audio_seconds:.3f}, expected {expected_seconds:.3f}")
-    worst = assert_picture(source, output, scene, count)
+    worst, worst_uv, mean_u, mean_v = assert_picture(source, output, scene, count)
     audio_match, audio_lag_ms, audio_min_gain = assert_audio(source, output, scene, expected_seconds)
     print(f"PASS frames={count} duration={video_seconds:.3f}s worst_psnr_y={worst:.2f}dB "
+          f"worst_psnr_uv={worst_uv:.2f}dB mean_psnr_u={mean_u:.2f}dB mean_psnr_v={mean_v:.2f}dB "
           f"audio_min_corr={audio_match:.3f} max_lag={audio_lag_ms:.1f}ms "
           f"min_gain={audio_min_gain:.2f} "
           f"bytes={Path(output).stat().st_size}")

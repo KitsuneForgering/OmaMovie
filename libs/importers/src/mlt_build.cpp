@@ -11,7 +11,8 @@ void track_of(Builder& b, const TrackRef& ref, std::size_t depth) {
         ir::Track track{.name = ref.producer,
                         .kind = audio ? ir::TrackKind::Audio : ir::TrackKind::Video,
                         .items = {},
-                        .unsupported = {}};
+                        .unsupported = {},
+                        .off = ref.off};
         items_of(b, p->second, track);
         if (!track.items.empty())
             b.out.timeline.tracks.push_back(std::move(track));
@@ -22,16 +23,14 @@ void track_of(Builder& b, const TrackRef& ref, std::size_t depth) {
         issue(b.out.report, ref.producer, why_not(b, ref.producer) + " as a track", "left out");
         return;
     }
-    for (const ir::Opaque& kept : t->second.transitions) {
-        b.out.timeline.unsupported.push_back(kept);
-        const bool mix = is_a(kept, "transition");
-        issue(b.out.report, kept.original_id,
-              kept.schema + (mix ? " within a track (a same-track mix) not imported"
-                                 : " track filter not imported"),
-              mix ? "kept in the import; the clips meet at a cut" : "kept in the import");
-    }
+    report_transitions(b, t->second);
     for (const TrackRef& sub : t->second.tracks)
-        track_of(b, {.producer = sub.producer, .audio = ref.audio || sub.audio, .in = 0, .out = -1},
+        track_of(b,
+                 {.producer = sub.producer,
+                  .audio = ref.audio || sub.audio,
+                  .off = ref.off || sub.off,
+                  .in = 0,
+                  .out = -1},
                  depth + 1);
 }
 
@@ -46,6 +45,8 @@ Result<void> build(const Document& doc, Imported& out) {
         track_of(b, ref, 0);
     for (const ir::Opaque& kept : main.transitions) {
         out.timeline.unsupported.push_back(kept);
+        if (inert(kept))
+            continue;
         const bool filter = is_a(kept, "filter");
         issue(out.report, kept.original_id.empty() ? kept.schema : kept.original_id,
               kept.schema +

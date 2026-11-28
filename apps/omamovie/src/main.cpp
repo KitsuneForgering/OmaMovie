@@ -45,12 +45,15 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <format>
 #include <fstream>
 #include <functional>
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -251,6 +254,7 @@ int main(int argc, char** argv) {
         decode == QLatin1String("hardware")   ? PreviewItem::DecodePreference::Hardware
         : decode == QLatin1String("software") ? PreviewItem::DecodePreference::Software
                                               : PreviewItem::DecodePreference::Auto);
+    session.setExportDecode(decode);
     session.setPreview(preview);
     const auto apply_settings = [&] {
         session.setPreviewQuality(app_settings.previewQuality());
@@ -287,7 +291,8 @@ int main(int argc, char** argv) {
     });
     window->setVulkanInstance(&instance);
     window->setGraphicsDevice(QQuickGraphicsDevice::fromDeviceObjects(
-        device->physical_device(), device->device(), device->graphics_family(), 0));
+        device->physical_device(), device->device(), static_cast<int>(device->graphics_family()),
+        0));
     // ADR-0005: Qt creates, resizes and destroys its swapchain and waits for the device to
     // idle between frames, so other threads are admitted to the device only within a frame.
     // Qt's own queue operations in a frame are endFrame's submit and present, so it holds the
@@ -402,6 +407,7 @@ int main(int argc, char** argv) {
             "delay remains in fence wait)\n"
             "  writer: NV12 CPU row copies %llu bytes (%.2f ms), VA-API uploads %llu (%llu bytes, "
             "%.2f ms)\n"
+            "  encoder input: %s (%llu frames written into encoder surfaces)\n"
             "  result: %s\n",
             static_cast<long long>(st.frames), st.total, n * 1000.0 / std::max(1.0, st.total),
             qPrintable(out), st.encoder.c_str(), st.decode_path.c_str(), st.compositor_path.c_str(),
@@ -422,7 +428,8 @@ int main(int argc, char** argv) {
             st.writer_transfers.nv12_copy_ms,
             static_cast<unsigned long long>(st.writer_transfers.va_uploads),
             static_cast<unsigned long long>(st.writer_transfers.va_upload_bytes),
-            st.writer_transfers.va_upload_ms,
+            st.writer_transfers.va_upload_ms, st.encoder_input.c_str(),
+            static_cast<unsigned long long>(st.surface_frames),
             qPrintable(session.exportedFile() == out ? QStringLiteral("written")
                                                      : session.notice()));
         return session.exportedFile() == out ? 0 : 1;
@@ -448,17 +455,58 @@ int main(int argc, char** argv) {
         const auto ms_since = [](Clock::time_point t) {
             return std::chrono::duration<double, std::milli>(Clock::now() - t).count();
         };
+        // When the render thread last reached each phase of a frame: begin, scene-graph sync
+        // (the GUI thread waits for it), render and end (present included). Read for a slow
+        // sample, whose frame is the last one by then.
+        enum Phase { kBegin, kSync, kSynced, kRender, kRendered, kEnd, kPhases };
+        std::array<std::atomic<std::int64_t>, kPhases> phase_at{};
+        const auto stamp = [&phase_at](Phase p) {
+            phase_at[p].store(Clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+        };
+        QObject::connect(window, &QQuickWindow::beforeFrameBegin, window, [=] { stamp(kBegin); },
+                         Qt::DirectConnection);
+        QObject::connect(window, &QQuickWindow::beforeSynchronizing, window,
+                         [=] { stamp(kSync); }, Qt::DirectConnection);
+        QObject::connect(window, &QQuickWindow::afterSynchronizing, window,
+                         [=] { stamp(kSynced); }, Qt::DirectConnection);
+        QObject::connect(window, &QQuickWindow::beforeRendering, window,
+                         [=] { stamp(kRender); }, Qt::DirectConnection);
+        QObject::connect(window, &QQuickWindow::afterRendering, window,
+                         [=] { stamp(kRendered); }, Qt::DirectConnection);
+        QObject::connect(window, &QQuickWindow::afterFrameEnd, window, [=] { stamp(kEnd); },
+                         Qt::DirectConnection);
         // Runs `action`, then waits (processing events) until a frame that began after it ended.
+        // Samples over the 100 ms gate, split into the synchronous call (Session, the model and
+        // the QML bindings it triggers) and the wait for the frame that shows it, so an
+        // intermittent long one names its phase.
+        std::vector<std::string> slow;
+        const char* timing = "";
         const auto timed = [&](const std::function<void()>& action) {
             const auto t0 = Clock::now();
             action();
+            const double call = ms_since(t0);
             window->update();
             // The next frame to begin is the first that can show the change; wait for its end.
             const int target = begun.load() + 1;
             while (frames.load() < target && ms_since(t0) < 5000) {
                 QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents, 5);
             }
-            return ms_since(t0);
+            const double total = ms_since(t0);
+            if (total > 100) {
+                // Each phase of the frame as milliseconds after the call began.
+                const auto at = [&](Phase p) {
+                    return std::chrono::duration<double, std::milli>(
+                               Clock::duration(phase_at[p].load(std::memory_order_relaxed)) -
+                               t0.time_since_epoch())
+                        .count();
+                };
+                slow.push_back(std::format(
+                    "{} {:.1f} ms: call {:.1f}, then frame {:.1f} (frame begin {:.1f}, sync "
+                    "{:.1f}-{:.1f}, render {:.1f}-{:.1f}, end {:.1f})",
+                    timing, total, call, total - call, at(kBegin), at(kSync), at(kSynced),
+                    at(kRender), at(kRendered), at(kEnd)));
+            }
+            return total;
         };
         const auto wait_for = [&](const std::function<bool()>& done, int ms) {
             const auto t0 = Clock::now();
@@ -512,6 +560,7 @@ int main(int argc, char** argv) {
                 application.exit(1);
                 return;
             }
+            timing = "open (save, load, reimport)";
             const double open_ms = timed([&] {
                 session.openProject(QUrl::fromLocalFile(longp));
                 wait_for([&] { return session.clips().size() == clips; }, 60000);
@@ -521,6 +570,13 @@ int main(int argc, char** argv) {
                 application.exit(1);
                 return;
             }
+            // The first viewer composite creates the compositor (pipelines compiled here when the
+            // shader and pipeline caches are cold, 0.3-1 s): wait for it, and report it apart, so
+            // it never lands on a timed edit.
+            const auto first0 = Clock::now();
+            const unsigned presented = preview->presentedFrames();
+            wait_for([&] { return preview->presentedFrames() > presented; }, 15000);
+            const double first_ms = ms_since(first0);
             // OMA_AUDIT_ZOOM=pixels-per-second: a working zoom with real clip delegates in view
             // instead of the whole sequence fitted (the default).
             if (const QByteArray zoom = qgetenv("OMA_AUDIT_ZOOM"); !zoom.isEmpty()) {
@@ -536,8 +592,11 @@ int main(int argc, char** argv) {
             };
             for (int i = 0; i < 20; ++i) {
                 const double at = next() * (session.duration() - 0.1);
+                timing = "seek";
                 seek.push_back(timed([&] { session.seek(at); }));
+                timing = "split";
                 split.push_back(timed([&] { session.splitAtPlayhead(); }));
+                timing = "undo";
                 undo_ms.push_back(timed([&] { session.undo(); }));
                 const QVariantList list = session.clips();
                 const double id =
@@ -545,8 +604,11 @@ int main(int argc, char** argv) {
                         .toMap()
                         .value("id")
                         .toDouble();
+                timing = "select";
                 select.push_back(timed([&] { session.selectClip(id); }));
+                timing = "ripple del";
                 ripple.push_back(timed([&] { session.deleteSelected(true); }));
+                timing = "undo";
                 undo_ms.push_back(timed([&] { session.undo(); }));
             }
             // A continuous tail drag on a middle clip: four pointer events per frame of trim, as
@@ -558,9 +620,11 @@ int main(int argc, char** argv) {
             const QVariantList list = session.clips();
             const double dragged = list[list.size() / 2].toMap().value("id").toDouble();
             constexpr int kDragEvents = 100;
+            timing = "drag event";
             for (int i = 1; i <= kDragEvents; ++i)
                 drag.push_back(timed([&] { session.previewTrim(dragged, false, i / 4); }));
             QObject::disconnect(counter);
+            timing = "trim, undo";
             std::vector<double> release{
                 timed([&] { session.trimClip(dragged, false, kDragEvents / 4); })};
             release.push_back(timed([&] { session.undo(); }));
@@ -582,8 +646,8 @@ int main(int argc, char** argv) {
                     peak = l.substr(6);
             }
             std::printf("M6 timeline audit: %d clips, model build %.1f ms, open %.1f ms (save, "
-                        "load, reimport, UI), RSS%s, peak%s\n",
-                        clips, build_ms, open_ms, rss.c_str(), peak.c_str());
+                        "load, reimport, UI), first viewer frame %.1f ms after, RSS%s, peak%s\n",
+                        clips, build_ms, open_ms, first_ms, rss.c_str(), peak.c_str());
             line("seek", seek);
             line("select", select);
             line("split", split);
@@ -592,6 +656,8 @@ int main(int argc, char** argv) {
             std::printf("  trim drag: %d pointer events, %d scope updates\n", kDragEvents, scopes);
             line("drag event", drag);
             line("trim, undo", release);
+            for (const std::string& sample : slow)
+                std::printf("  over 100 ms: %s\n", sample.c_str());
             application.exit(0);
         });
         return application.exec();
@@ -720,6 +786,7 @@ int main(int argc, char** argv) {
         std::size_t first_count = 0;
         std::size_t last_count = 0;
         std::int64_t initial_underruns = 0;
+        std::int64_t initial_dropped = 0;
         double first_underrun_at = -1.0;
         bool started = false;
         bool settled = false;
@@ -750,6 +817,7 @@ int main(int argc, char** argv) {
             const double seconds = static_cast<double>(elapsed.elapsed()) / 1000.0;
             if (seconds >= 2.0 && !settled) {
                 initial_underruns = session.audioUnderruns();
+                initial_dropped = session.droppedVideoFrames();
                 settled = true;
             }
             if (settled && first_underrun_at < 0.0 && session.audioUnderruns() > initial_underruns)
@@ -793,7 +861,15 @@ int main(int argc, char** argv) {
             const bool passed = p99 * 1000.0 <= frame_ms &&
                                 (audit_seconds < 120 || drift * 1000.0 <= frame_ms) &&
                                 underruns == 0;
-            const std::string dropped = std::to_string(session.droppedVideoFrames());
+            // Dropped: prepared but never shown; late: queued already due; skipped: never
+            // prepared because the producer had fallen behind the clock.
+            // Drops measured on the three-layer scenes all fell on frames 1-2, as playback started
+            // (2026-10-22), so the steady-state count after the 2 s settle is reported apart.
+            const std::string dropped =
+                std::to_string(session.droppedVideoFrames()) + " (after 2 s " +
+                std::to_string(session.droppedVideoFrames() - initial_dropped) + ", late " +
+                std::to_string(session.lateVideoFrames()) + ", skipped " +
+                std::to_string(session.skippedVideoFrames()) + ")";
             auto timings = preview->takeTimings();
             const auto pct = [](std::vector<double>& v, int p) {
                 if (v.empty())

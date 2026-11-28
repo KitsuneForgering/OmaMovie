@@ -22,11 +22,21 @@ std::string broken_clip(const Timeline& tl, const Track& track, const Clip& c) {
                                                       : (m && m->has_video) || c.title.has_value();
     if (!plays)
         return std::format("clip {}: media the track cannot play", c.id.value());
+    if (const auto& tr = c.transition_in;
+        tr && (track.kind == TrackKind::Caption || tr->kind > TransitionKind::Wipe ||
+               !on_grid(tl, tr->duration) || tr->duration.value() <= 0))
+        return std::format("clip {}: invalid transition", c.id.value());
+    if (c.audio_detached && track.kind != TrackKind::Video)
+        return std::format("clip {}: detached audio off a video track", c.id.value());
     if (c.anchor) {
         const Clip* primary = tl.find_clip(c.anchor->primary);
         if (!primary || tl.track_of(primary->id) == &track || primary->anchor)
             return std::format("clip {}: invalid anchor", c.id.value());
     }
+    if (auto broken = broken_video(c); !broken.empty())
+        return broken;
+    if (auto broken = broken_audio(c); !broken.empty())
+        return broken;
     return broken_extent(tl, c);
 }
 
@@ -49,10 +59,7 @@ std::string broken_structure(const Timeline& tl) {
                 return broken;
         }
     }
-    for (const Marker& m : tl.markers())
-        if (!on_grid(tl, m.time))
-            return std::format("marker {}: off the grid", m.id.value());
-    return {};
+    return broken_annotations(tl);
 }
 
 } // namespace property

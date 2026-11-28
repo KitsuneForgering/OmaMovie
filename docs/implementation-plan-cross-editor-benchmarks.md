@@ -88,6 +88,24 @@ source for one editor. A famous name alone does not make a useful comparator.
   runner. Add a three-layer OmaMovie audit and instrument input-to-visible-frame,
   dropped/missed frames and end-to-end export verification where current audits lack
   them. Keep instrumented paths equivalent to normal editing.
+  *Review (2026-10-19)*: the runners already print fixture sha256, scene semantics, editor,
+  FFmpeg and VA-API versions, hardware path, alternated order and load per report, so a
+  separate manifest file would duplicate them and is not added. The missing field was the
+  CPU frequency policy, which moved one benchmark's medians by up to 1.9×: every
+  `tools/bench/*/run.sh` now prints it through `tools/bench/host-power.sh` (driver,
+  governor, EPP, power profile, AC). A machine-readable result schema stays open until two
+  reports actually need automated comparison.
+  *Summaries (2026-10-22)*: `tools/bench/cross-editor/summarize.py REPORT...` prints, per
+  editor and route, how many exports passed and failed and the median [range] of wall time,
+  user CPU, peak RSS and picture PSNR from `run.sh` and `layers.sh` reports, so a rerun's
+  table no longer has to be built by hand; on the 2026-10-21 headless reports it reproduces
+  the summary's figures. Failed exports are counted and kept out of the figures.
+  *Three-layer playback audit (2026-10-22, [evidence](Research/evidence/2026-10-22-three-layer-playback-audit.md))*:
+  `--m4-audit` already opens a project, so the bench's layer scene runs through it: all 12
+  runs (1080p/4K, with and without effects) pass with composition p99 under 14 ms, but drop
+  one to three frames per 8 s where one clip drops zero or one. New `late`/`skipped` counters
+  show the producer on time (skipped 0), and every drop fell on frame 1 or 2 as playback
+  started; after the audit's 2 s settle all layered scenes read 0 dropped frames.
 - [ ] Pilot one simple and one intermediate Linux editor, then Kdenlive/Shotcut and a
   professional Linux candidate if it runs the shared case on the reference host. Run
   the task sheet once to find semantic mismatches before gathering timed repetitions.
@@ -108,12 +126,95 @@ source for one editor. A famous name alone does not make a useful comparator.
   *Shared project (2026-10-15, [evidence](Research/evidence/2026-10-15-mlt-roundtrip.txt))*:
   `roundtrip.sh` has melt write an MLT document (two cuts, a luma mix), render it, and OmaMovie
   import and export the same document: 132/132 frames, cuts frame for frame (worst 39.7 dB
-  outside the dissolve, which OmaMovie centres on the cut).
+  outside the dissolve, which OmaMovie centred on the cut; since 2026-10-21 the import rolls
+  the cut to the mix's middle, [dissolve scene](Research/evidence/2026-10-21-cross-editor-dissolve.md)).
+  *2× speed (2026-10-20, [evidence](Research/evidence/2026-10-20-cross-editor-speed.txt))*:
+  `run.sh 5 DIR speed` renders source frames 0-399 at 2× from melt's `timewarp` producer and
+  from OmaMovie's import of the document melt writes for it; `assert_output.py speed` checks
+  every second source frame and the sound against the source played at twice its rate (a 1×
+  file fails at 18.8 dB). All 20 exports passed; VA-API 3.16 vs 3.48 s with 4.3 vs 11.0 CPU s,
+  libx264 8.83 vs 8.71 s (a tie). Load 5-8 during the run.
+  *Three layers (2026-10-20, [evidence](Research/evidence/2026-10-20-cross-editor-layers.txt))*:
+  `layers.sh` stacks three distinct 1080p23.976 BT.709 clips, two scaled by half into
+  opposite quadrants. MLT compositing is not imported by OmaMovie, so each editor gets its
+  native form (an OmaMovie project from `layers.py`; melt `affine` transitions) and both are
+  compared with FFmpeg's own scale+overlay of the sources. Three alternated rounds, all 240
+  frames, PSNR identical per editor across rounds: OmaMovie 41.9 dB (VA-API) / 41.4 dB
+  (x264), melt 44.2 / 44.5 dB. Median wall time 4.2 vs 15.5 s on the hardware route and
+  4.9 vs 17.7 s on the software route; melt used 40 s of CPU where OmaMovie used 5.6 s.
+  melt's `affine` composites on the CPU and Kdenlive's `qtblend`/GPU (movit) paths were not
+  tried, and OmaMovie also decoded in hardware (ADR-0022), so this is not a ranking of the
+  editors' best routes. The 3 dB gap is consistent with OmaMovie scaling in linear light
+  (ADR-0006).
+  A follow-up with melt's `qtblend` transition (same tracks and rectangles, with and without
+  `always_active=1`) rendered only the background (11.8 dB against the reference), so it
+  produced no comparable timing. A comparison against Kdenlive's own compositing needs a
+  project saved by Kdenlive itself, not a reconstruction on the melt command line.
 - [ ] Add deterministic OmaMovie tests for the shared scene's edit, save/reopen and
   independently decoded export. Retain long-form and lifetime stress from
   [M10](implementation-plan-m10-validation.md); benchmark runs are evidence, not CI
   pass/fail tests against another product.
+  *Cuts scene in `app_tests` (2026-10-19)*: `tests/app/test_shared_cuts.cpp` imports the
+  bench's five-reordered-cuts shape at fixture scale (24-frame 23.976 fps source) from
+  `cuts.otio` and from `cuts.mlt` as melt writes it (melt renders that document as 19 frames),
+  saves, reopens in a fresh Session, exports in software and matches all 19 frames to their
+  expected source frames by an ffmpeg decode. Reordering two expected cuts makes both cases
+  fail. A third case imports `melt_mix_23976.mlt`, written by melt 7.42 itself
+  (`roundtrip.sh` at fixture scale): 22 frames; outside the mix (output 10–13 in both editors
+  since the 2026-10-21 centring roll) output 0–9 and 14–21 must be source 0–9 and 16–23; an
+  off-by-one expectation fails it. *Mix frames (2026-10-21)*: `test_shared_dissolve.cpp`
+  fits each of output 10–13 as a blend of source k and k + 2 after linearising (power 2.4) and
+  mapping levels on the unmixed frames, since ADR-0006 mixes in linear light and converts this
+  untagged SD source; the weights read 0.05/0.28/0.50/0.73 against progress 0/¼/½/¾ (tolerance
+  0.1). Pairing the mix one source frame early or late, or sampling progress at frame centres,
+  fails it. On coded values the same correct export read 0.12 at the mix's first frame. The
+  bench's `dissolve` scene still checks full-size mixed frames against FFmpeg's `xfade`.
+  *Layers scene in `app_tests` (2026-10-21)*: `test_shared_layers.cpp` builds `layers.py`'s
+  shape through the editor (the camera fixture on V1, connected above itself at 0.2 s and 0.4 s,
+  V2 and V3 halved into the top-left and bottom-right quadrants), saves, reopens, exports in
+  software and compares output frame 20 by quadrant with the camera exported alone, decoded and
+  halved by ffmpeg: about 2.3 mean gray difference where the right layer sits, about 11 for the
+  other layer's frame (gate 5 and 10). Swapped quadrants, an unscaled layer or a layer connected
+  at another time fail it. Passes on Iris Xe and lavapipe.
+  *Timewarp sound in `app_tests` (2026-10-21)*: `melt_timewarp_steps.mlt`, written by melt 7.42
+  (`timewarp:2` over steps 0-9, then 20-29 at 1×), is imported, saved, reopened and exported;
+  all 20 frames must show source 0-18 by twos then 20-29, and each frame's loudness step over
+  samples 100-700 must name the same source frame. melt's own render of the document hears the
+  same frames there at −3 dB. A one-frame sound shift either way fails it.
+  *Mixed frame rates in `app_tests` (2026-10-21)*: `melt_mixed_rate.mlt`, written by melt 7.42,
+  puts 12 frames of the 23.976 fps clip and 15 sequence frames of the 29.97 fps clip in the
+  first clip's 23.976 fps profile; both editors render 27 frames. `test_shared_rates.cpp`
+  imports, saves, reopens and exports it and matches every frame to its source. For output
+  12 + k OmaMovie shows the 29.97 fps frame on screen at k·1.25 (ADR-0004: last pts <= t:
+  0 1 2 3 5 6 7 8 10 11 12 13 15 16 17); melt shows the nearest (0 1 3 4 5 6 7 9 10 11 12 14
+  15 16 18), so they differ by design at 3.75, 8.75 and 13.75 and at the half-frame ties.
+  Expecting melt's sequence, or the clip one frame early, fails the test.
+  *Chroma in the bench (2026-10-22)*: `assert_output.py` checked luma only, which let export
+  chroma sited half a pixel off pass ([evidence](Research/evidence/2026-10-22-export-chroma-siting.md)).
+  It now also reads the U and V PSNR of every unmixed frame, fails below 30 dB (a copy of the
+  source with Cb and Cr swapped reads 7.8 dB) and reports the means. One round per scene
+  after the fix: on VA-API OmaMovie and melt agree within 0.2 dB (whole U 38.41 / 38.20,
+  V 36.45 / 36.54); on libx264 melt stays 1.6–2.0 dB ahead (whole U 37.37 / 38.99, V 35.79 /
+  37.83), which is the linear-RGB round trip of ADR-0006, not siting. The dissolve scene's
+  reference passes through FFmpeg's `xfade`, so its chroma figures are not comparable with
+  the other scenes'.
+  `cuts_steps.otio`/`.mlt` cut the 30 fps steps clip the same way and also check each output
+  frame's sound by its loudness step over a whole-cycle window (11 cycles of 440 Hz);
+  a one-frame sound shift fails both cases with the picture check disabled. melt renders
+  the same MLT document with frame-exact sound at a constant −3.0 dB (0.705: its equal-power
+  mono → stereo upmix), where OmaMovie copies mono to both channels at unity; loudness
+  comparisons must account for that. A sixth case exports `cuts_steps.mlt` on the hardware
+  route and requires the reported encoder to be VA-API or the libx264 fallback with its
+  reason; on the reference Intel host it ran `VA-API H.264 (GPU)`, and with
+  `LIBVA_DRIVER_NAME=oma_bogus` the fallback, both with every frame and sound step right.
+  CI without VA-API covers only the fallback branch. On that untagged 320×180 source OmaMovie's RGB differs
+  from melt's by design, not as a defect: ADR-0006 reads untagged SD as SMPTE 170M primaries
+  and converts them to BT.709 (pure green → (73, 250, 0), matching the matrix), while melt
+  keeps the samples. Pixel-level comparisons need tagged BT.709 fixtures.
 - [ ] Store raw results, commands, versions, fixture hashes and deviations under
+  (*2026-10-20*: the [same-machine summary](analysis/omamovie-2026-10-20-cross-editor-summary.md)
+  tabulates three-round whole, cuts and layer results with ranges, correctness and the
+  not-comparable cells; another person reproducing it is still open)
   `docs/Research/evidence/`; publish a concise comparison with uncertainty, output
   correctness and explicit `not comparable` cells. Recheck candidate support when the
   experiment actually runs.

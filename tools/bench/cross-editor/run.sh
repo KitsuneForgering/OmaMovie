@@ -2,7 +2,7 @@
 # Same-machine export comparison of OmaMovie and MLT's melt (Kdenlive's engine): one scene of a
 # BT.709 source through hardware and software H.264, every output checked by FFmpeg (protocol:
 # docs/implementation-plan-cross-editor-benchmarks.md). Opens OmaMovie's window; run it idle.
-# Usage: tools/bench/cross-editor/run.sh [repeats=5] [report-dir] [scene=whole|cuts] (scenes.sh)
+# Usage: tools/bench/cross-editor/run.sh [repeats=5] [report-dir] [scene=whole|cuts|speed|dissolve] (scenes.sh)
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -41,6 +41,7 @@ trap 'echo "FAIL: $report" >&2' ERR
     echo "GPU: $(vulkaninfo --summary 2>/dev/null | grep -m1 deviceName | cut -d= -f2- | sed 's/^ //')"
     echo "VA-API: $(vainfo 2>&1 | grep -m1 'Driver version' | cut -d: -f2- | sed 's/^ //')"
     echo "$(ffmpeg -version | head -1)"
+    bash "$repo/tools/bench/host-power.sh"
     echo "power online: $(cat /sys/class/power_supply/A*/online 2>/dev/null | head -1), load: $(cut -d' ' -f1-3 /proc/loadavg)"
     echo "editors: $(editor_version oma); $(editor_version melt)"
     scene_inputs "$scene" "$src" "$out_dir" || exit 1

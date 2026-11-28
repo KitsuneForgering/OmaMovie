@@ -1,5 +1,6 @@
 #include "oma/media/video_writer.hpp"
 
+#include "encoder_surfaces_detail.hpp"
 #include "ffmpeg.hpp"
 #include "oma/media/format.hpp"
 
@@ -65,6 +66,30 @@ bool takes(const AVCodec* encoder, AVPixelFormat format) {
     return std::find(list, list + count, format) != list + count;
 }
 
+// `from` (RGB24 or RGBA, full range) to `to` at the same size: BT.709, limited range, chroma
+// sited left as the stream is tagged and as the GPU's NV12 is (nv12_bt709.comp), instead of
+// swscale's default centre. Against the source it measured the same; against the GPU export of
+// the same edit, which a device lost mid-export continues on the CPU, chroma came 4 dB closer.
+SwsContext* to_yuv(int width, int height, AVPixelFormat from, AVPixelFormat to) {
+    SwsContext* c = sws_alloc_context();
+    if (c == nullptr)
+        return nullptr;
+    c->src_w = c->dst_w = width;
+    c->src_h = c->dst_h = height;
+    c->src_format = from;
+    c->dst_format = to;
+    c->flags = SWS_BILINEAR;
+    c->dst_h_chr_pos = 0;   // on the even luma column
+    c->dst_v_chr_pos = 128; // between the two rows (luma grid / 256)
+    if (sws_init_context(c, nullptr, nullptr) < 0 ||
+        sws_setColorspaceDetails(c, sws_getCoefficients(SWS_CS_ITU709), 1,
+                                 sws_getCoefficients(SWS_CS_ITU709), 0, 0, 1 << 16, 1 << 16) < 0) {
+        sws_freeContext(c);
+        return nullptr;
+    }
+    return c;
+}
+
 } // namespace
 
 struct VideoWriter::Impl {
@@ -77,10 +102,12 @@ struct VideoWriter::Impl {
     std::unique_ptr<SwsContext, SwsCloser> scale;
     std::unique_ptr<SwsContext, SwsCloser> scale_rgba; // made on the first write_rgba
     AVPixelFormat sw_format = AV_PIX_FMT_YUV420P;      // what swscale writes (NV12 for VA-API)
-    // VA-API: `frame` is the system-memory NV12 picture, uploaded into `hw_frame` each time.
+    // VA-API: `frame` is the system-memory NV12 picture, uploaded into `hw_frame` each time;
+    // write_nv12 instead points `borrowed` at the caller's NV12 and uploads from there.
     ff::BufferPtr hw_device;
     ff::BufferPtr hw_frames;
     ff::FramePtr hw_frame;
+    ff::FramePtr borrowed;
     WriterTransferStats transfers;
     AVStream* stream = nullptr;
     std::int64_t next_pts = 0;
@@ -105,8 +132,9 @@ struct VideoWriter::Impl {
     Result<void> encode(SwsContext* from, std::span<const std::uint8_t> pixels, int stride,
                         int bpp);
     Result<void> drain(AVCodecContext* from, AVStream* to) const;
-    // Sends `frame` (filled in sw_format): uploaded to a VA surface first on VA-API.
-    Result<void> send_video();
+    // Sends `picture` (in sw_format; `frame` by default): uploaded to a VA surface first on
+    // VA-API, so a borrowed picture need only outlive this call there.
+    Result<void> send_video(AVFrame* picture = nullptr);
     // Encodes whole frames from the FIFO; with `flush`, also the remainder, padded with silence.
     Result<void> encode_audio(bool flush);
 };
@@ -246,7 +274,8 @@ Result<std::unique_ptr<VideoWriter>> VideoWriter::create(const std::filesystem::
                 ff::av_error(made, Category::Encode, "cannot open VA-API", node));
         impl->hw_frames.reset(av_hwframe_ctx_alloc(impl->hw_device.get()));
         impl->hw_frame.reset(av_frame_alloc());
-        if (!impl->hw_frames || !impl->hw_frame)
+        impl->borrowed.reset(av_frame_alloc());
+        if (!impl->hw_frames || !impl->hw_frame || !impl->borrowed)
             return make_error(ErrorCode::Internal, Category::Encode,
                               "cannot allocate VA-API frames");
         auto* frames = reinterpret_cast<AVHWFramesContext*>(impl->hw_frames->data);
@@ -290,14 +319,9 @@ Result<std::unique_ptr<VideoWriter>> VideoWriter::create(const std::filesystem::
     if (err < 0) {
         return std::unexpected(ff::av_error(err, Category::Encode, "cannot allocate video frame"));
     }
-    impl->scale.reset(sws_getContext(width, height, AV_PIX_FMT_RGB24, width, height,
-                                     impl->sw_format, SWS_BILINEAR, nullptr, nullptr, nullptr));
+    impl->scale.reset(to_yuv(width, height, AV_PIX_FMT_RGB24, impl->sw_format));
     if (!impl->scale) {
         return make_error(ErrorCode::Internal, Category::Encode, "cannot convert RGB to YUV");
-    }
-    if (sws_setColorspaceDetails(impl->scale.get(), sws_getCoefficients(SWS_CS_ITU709), 1,
-                                 sws_getCoefficients(SWS_CS_ITU709), 0, 0, 1 << 16, 1 << 16) < 0) {
-        return make_error(ErrorCode::Internal, Category::Encode, "cannot set BT.709 conversion");
     }
     if (audio) {
         const AVCodec* audio_encoder = avcodec_find_encoder_by_name(format.audio_encoder->c_str());
@@ -378,15 +402,15 @@ Result<void> VideoWriter::Impl::encode(SwsContext* from, std::span<const std::ui
     return send_video();
 }
 
-Result<void> VideoWriter::Impl::send_video() {
-    AVFrame* send = frame.get();
+Result<void> VideoWriter::Impl::send_video(AVFrame* picture) {
+    AVFrame* send = picture != nullptr ? picture : frame.get();
     if (hw_frames) {
         // Upload into a VA surface from the encoder's pool (released when the encoder is done).
         av_frame_unref(hw_frame.get());
         if (const int err = av_hwframe_get_buffer(hw_frames.get(), hw_frame.get(), 0); err < 0)
             return std::unexpected(ff::av_error(err, Category::Encode, "no free VA-API surface"));
         const auto upload_started = std::chrono::steady_clock::now();
-        const int err = av_hwframe_transfer_data(hw_frame.get(), frame.get(), 0);
+        const int err = av_hwframe_transfer_data(hw_frame.get(), send, 0);
         transfers.va_upload_ms += std::chrono::duration<double, std::milli>(
                                       std::chrono::steady_clock::now() - upload_started)
                                       .count();
@@ -413,11 +437,8 @@ Result<void> VideoWriter::write_rgba(std::span<const std::uint8_t> rgba, int str
     if (!s.scale_rgba) {
         const int w = s.codec->width;
         const int h = s.codec->height;
-        s.scale_rgba.reset(sws_getContext(w, h, AV_PIX_FMT_RGBA, w, h, s.sw_format, SWS_BILINEAR,
-                                          nullptr, nullptr, nullptr));
-        if (!s.scale_rgba || sws_setColorspaceDetails(
-                                 s.scale_rgba.get(), sws_getCoefficients(SWS_CS_ITU709), 1,
-                                 sws_getCoefficients(SWS_CS_ITU709), 0, 0, 1 << 16, 1 << 16) < 0) {
+        s.scale_rgba.reset(to_yuv(w, h, AV_PIX_FMT_RGBA, s.sw_format));
+        if (!s.scale_rgba) {
             return make_error(ErrorCode::Internal, Category::Encode, "cannot convert RGBA to YUV");
         }
     }
@@ -441,14 +462,27 @@ Result<void> VideoWriter::write_nv12(std::span<const std::uint8_t> nv12, int str
         s.next_pts == std::numeric_limits<std::int64_t>::max()) {
         return make_error(ErrorCode::InvalidArgument, Category::Encode, "invalid NV12 frame");
     }
-    if (const int err = av_frame_make_writable(s.frame.get()); err < 0) {
-        return std::unexpected(ff::av_error(err, Category::Encode, "cannot reuse video frame"));
-    }
     // Luma rows, then interleaved chroma rows at half height, each `w` bytes wide.
     const auto row = static_cast<std::size_t>(stride);
     const auto width = static_cast<std::size_t>(w);
     const auto rows = static_cast<std::size_t>(h);
     const std::uint8_t* uv = nv12.data() + (row * rows);
+    if (s.hw_frames) {
+        // The VA-API upload reads the caller's rows directly and finishes before send_video
+        // returns, so no system-memory copy is made first (it measured 0.5 ms a 1080p frame).
+        AVFrame& b = *s.borrowed;
+        b.format = AV_PIX_FMT_NV12;
+        b.width = w;
+        b.height = h;
+        b.data[0] = const_cast<std::uint8_t*>(nv12.data());
+        b.data[1] = const_cast<std::uint8_t*>(uv);
+        b.linesize[0] = stride;
+        b.linesize[1] = stride;
+        return s.send_video(&b);
+    }
+    if (const int err = av_frame_make_writable(s.frame.get()); err < 0) {
+        return std::unexpected(ff::av_error(err, Category::Encode, "cannot reuse video frame"));
+    }
     const auto copy_started = std::chrono::steady_clock::now();
     for (std::size_t y = 0; y < rows; ++y) {
         std::memcpy(s.frame->data[0] + (static_cast<std::ptrdiff_t>(y) * s.frame->linesize[0]),
@@ -464,6 +498,35 @@ Result<void> VideoWriter::write_nv12(std::span<const std::uint8_t> nv12, int str
     s.transfers.nv12_copy_bytes +=
         static_cast<std::uint64_t>(w) * static_cast<std::uint64_t>(h) * 3 / 2;
     return s.send_video();
+}
+
+Result<std::unique_ptr<EncoderSurfaces>> VideoWriter::surfaces(const gpu::Device& device) {
+    auto& s = *impl_;
+    if (!s.hw_frames)
+        return make_error(ErrorCode::Unsupported, Category::Encode, "not the VA-API encoder");
+    if (!device.info().dma_buf_import || !device.info().drm_modifiers)
+        return make_error(ErrorCode::Unsupported, Category::Encode,
+                          "the device cannot import DMA-BUF");
+    auto impl = std::make_unique<EncoderSurfaces::Impl>();
+    impl->device = &device;
+    impl->frames.reset(av_buffer_ref(s.hw_frames.get()));
+    if (!impl->frames)
+        return make_error(ErrorCode::Internal, Category::Encode, "cannot share the VA-API frames");
+    return std::make_unique<EncoderSurfaces>(std::move(impl));
+}
+
+Result<void> VideoWriter::write_surface(const EncoderSurface& surface) {
+    auto& s = *impl_;
+    auto* frame = static_cast<AVFrame*>(surface.frame.get());
+    if (s.finished || !s.hw_frames || frame == nullptr || frame->hw_frames_ctx == nullptr ||
+        frame->hw_frames_ctx->data != s.hw_frames->data ||
+        s.next_pts == std::numeric_limits<std::int64_t>::max())
+        return make_error(ErrorCode::InvalidArgument, Category::Encode,
+                          "not a surface of this encoder");
+    frame->pts = s.next_pts++;
+    if (const int err = avcodec_send_frame(s.codec.get(), frame); err < 0)
+        return std::unexpected(ff::av_error(err, Category::Encode, "cannot submit video frame"));
+    return s.drain();
 }
 
 Result<void> VideoWriter::write_audio(std::span<const float> interleaved) {

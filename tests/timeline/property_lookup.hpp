@@ -27,4 +27,21 @@ namespace property {
 [[nodiscard]] std::unique_ptr<oma::timeline::Command> placement(const Op& op,
                                                                 oma::timeline::Editor& editor);
 
+// Markers and captions by position: the ID (invalid past the last), and Add/SetCaption's
+// command.
+[[nodiscard]] oma::timeline::MarkerId marker_id(const oma::timeline::Timeline& tl,
+                                                std::int64_t index);
+[[nodiscard]] oma::timeline::CaptionId caption_id(const oma::timeline::Timeline& tl,
+                                                  std::int64_t index);
+[[nodiscard]] std::unique_ptr<oma::timeline::Command> caption(const Op& op,
+                                                              oma::timeline::Editor& editor);
+
+// The clip's video properties with an opacity key or effect added, or both lists cleared.
+[[nodiscard]] std::unique_ptr<oma::timeline::Command> video(const Op& op,
+                                                            const oma::timeline::Clip* clip);
+
+// The clip's audio with a gain key, fades or an EQ band set, or those cleared.
+[[nodiscard]] std::unique_ptr<oma::timeline::Command> audio(const Op& op,
+                                                            const oma::timeline::Clip* clip);
+
 } // namespace property
