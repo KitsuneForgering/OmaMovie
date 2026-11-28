@@ -15,6 +15,9 @@ if ((!runtime_only)); then
     mapfile -t -O "${#packages[@]}" packages < <(read_array checkdepends)
     if ((dev)); then
         mapfile -t -O "${#packages[@]}" packages < <(read_array _devdepends)
+        if ((rc)); then
+            mapfile -t -O "${#packages[@]}" packages < <(read_array _rcdepends)
+        fi
     fi
 fi
 # Drop version constraints (pkg>=1.0) and empty entries, keep order, remove duplicates.
