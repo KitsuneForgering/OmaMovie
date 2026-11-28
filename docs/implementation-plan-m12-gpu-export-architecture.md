@@ -101,8 +101,9 @@ transport owner would need too many shared inputs, so it is not an automatic ext
    8.07 to 7.00 s wall and 12.4 to 9.9 s user CPU, and the 1080p23.976 479-frame one from 4.97
    to 4.40 s and 7.4 to 5.9 s, outputs byte-identical. Layered, effect, 4K and 60 fps fixtures
    followed ([evidence](Research/evidence/2026-10-21-gpu-input-layers-effects.md)). Left before it
-   is the default (ADR-0023 accepted 2026-11-28): synchronisation without a CPU wait per frame, a
-   test of the surface-failure fallback and other vendors.
+   is the default (ADR-0023 accepted 2026-11-28): synchronisation without a CPU wait per frame and
+   other vendors. The surface-failure fallback is tested with an injected failure (2026-11-28,
+   Intel): the movie stays byte-identical to the readback route's.
 4. Keep working-space → NV12 conversion on GPU for the first path. Specify P010 planes,
    color tags and synchronization in the contract, but do not make P010 or HDR a v0.1 gate
    or claim HDR without a separately validated color pipeline. Compare decoded output frames,

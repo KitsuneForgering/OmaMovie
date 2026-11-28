@@ -23,8 +23,9 @@ the export is render-bound, and 35–64% less CPU
 The staged route itself lost its writer row copy (4K CPU 16.1 → 13.95 ms/frame,
 [A/B](Research/evidence/2026-10-21-va-upload-borrowed-nv12.md)) and now sites chroma left as
 it is tagged ([evidence](Research/evidence/2026-10-22-export-chroma-siting.md)). Open before
-making the GPU-native input the default: a test of the surface-failure fallback (the device
-working, its surfaces not), and other vendors (the route in ADR-0023 was accepted 2026-11-28). This
+making the GPU-native input the default: synchronisation without a CPU wait per frame and other
+vendors (the route in ADR-0023 was accepted 2026-11-28; its surface-failure fallback has had a
+test with an injected failure since that date). This
 remains post-v0.1 and not a zero-copy claim; see
 [M12](implementation-plan-m12-gpu-export-architecture.md).
 

@@ -33,8 +33,10 @@ struct ExportRequest {
     enum class Decode : std::uint8_t { Auto, Software, Hardware } decode = Decode::Auto;
     // GPU-native encoder input (ADR-0023): with the VA-API encoder and a GPU
     // compositor, frames are written on the GPU into the encoder's own surfaces instead of read
-    // back and uploaded. Off until the ADR is accepted; ExportStats::encoder_input says the route.
+    // back and uploaded. Off by default; ExportStats::encoder_input says the route.
     bool gpu_input = false;
+    // Tests only: the encoder's surfaces fail at this frame while the device works (-1: never).
+    std::int64_t fail_surface_at = -1;
     oma::media::OutputProfile profile = oma::media::OutputProfile::Mp4H264Aac;
 };
 
