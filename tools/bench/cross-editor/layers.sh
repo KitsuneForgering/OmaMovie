@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Three-layer scene on both editors (protocol: Docs/implementation-plan-cross-editor-benchmarks.md):
+# Three-layer scene on both editors (protocol: docs/implementation-plan-cross-editor-benchmarks.md):
 # a full-frame background and two half-size layers in opposite quadrants, exported through
 # hardware and software H.264 and compared with FFmpeg's own scale+overlay of the sources.
 # Usage: tools/bench/cross-editor/layers.sh [repeats=3] [report-dir]   (opens OmaMovie's window)

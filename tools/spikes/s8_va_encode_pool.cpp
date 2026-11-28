@@ -2,7 +2,7 @@
 // surface pool; each frame's surface is exported as DMA-BUF, its planes imported once into
 // OmaMovie's Vulkan device, cleared on the GPU to a gray that changes per frame, and the same
 // AVFrame is sent to the encoder: no host copy and no upload. The output is checked by the caller
-// with an independent decode (Docs/Research/evidence/2026-10-21-m12-encoder-input-routes.md).
+// with an independent decode (docs/Research/evidence/2026-10-21-m12-encoder-input-routes.md).
 // Usage: s8_va_encode_pool out.mp4 [frames=120]
 #include "va_planes.hpp"
 

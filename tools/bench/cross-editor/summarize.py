@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Medians and ranges per editor and route from cross-editor reports (run.sh, layers.sh): the
-table Docs/analysis/omamovie-2026-10-20-cross-editor-summary.md was built by hand from.
+table docs/analysis/omamovie-2026-10-20-cross-editor-summary.md was built by hand from.
 Failed exports are counted, never folded into the figures.
 Usage: python3 -I summarize.py REPORT..."""
 import re

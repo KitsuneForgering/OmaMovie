@@ -134,7 +134,7 @@ export_timeline_on(const ExportRequest& request, oma::gpu::Device* device,
     };
     const oma::FrameRate rate = request.timeline.frame_rate();
     // Hardware decode keeps 4K source pictures off the CPU and out of the staging copies
-    // (Docs/Research/evidence/2026-10-19-export-hardware-decode.md); the policy matches the
+    // (docs/Research/evidence/2026-10-19-export-hardware-decode.md); the policy matches the
     // viewer's and the encoder's below. The export's own decoders do not share the viewer's.
     constexpr std::uint32_t kIntel = 0x8086;
     const bool validated = device != nullptr && device->info().vendor_id == kIntel;

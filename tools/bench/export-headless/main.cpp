@@ -1,6 +1,6 @@
 // Headless export bench: the app's own exporter on a Vulkan device of its own, with no window or
 // Qt event loop, so it runs where a session cannot present
-// (Docs/Research/evidence/2026-10-21-export-audit-hang.md). The input is a video (exported whole
+// (docs/Research/evidence/2026-10-21-export-audit-hang.md). The input is a video (exported whole
 // as one clip) or an OmaMovie project without LUTs, as tools/bench/cross-editor gives it.
 // Prints ExportStats' phases. Usage: export_bench input out [gpu-input] [software]
 #include "exporter.hpp"

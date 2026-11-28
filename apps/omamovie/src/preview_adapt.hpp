@@ -5,7 +5,7 @@
 // playback's first frames are left out: every drop measured on 4K and three-layer scenes fell
 // on frames 1-2 as playback started, none later, and counting them halved every 4K playback with
 // the default setting (2026-10-22,
-// Docs/Research/evidence/2026-10-22-three-layer-playback-audit.md).
+// docs/Research/evidence/2026-10-22-three-layer-playback-audit.md).
 #include <cstdint>
 
 class PreviewAdapt {

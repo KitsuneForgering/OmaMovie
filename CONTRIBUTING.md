@@ -30,7 +30,7 @@ and spike commands, their fixtures and measurement protocols live beside each ta
 
 Clang builds use `-Weverything -Werror` on project targets. The exclusions for C++23
 compatibility, existing media/GPU buffer patterns and Cest macros are listed in
-[`cmake/OmaTargets.cmake`](cmake/OmaTargets.cmake) and explained in [ADR-0021](Docs/adr/0021-clang-diagnostics-and-release-optimization.md).
+[`cmake/OmaTargets.cmake`](cmake/OmaTargets.cmake) and explained in [ADR-0021](docs/adr/0021-clang-diagnostics-and-release-optimization.md).
 
 Release defaults to `-O2 -g -DNDEBUG`. To test stronger compiler optimization, configure
 separate build directories with `cmake -S . -B build/release-o3-ipo -G Ninja
