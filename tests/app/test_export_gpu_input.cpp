@@ -1,4 +1,4 @@
-// GPU-native encoder input (proposed ADR-0023): frames written on the GPU into the VA-API
+// GPU-native encoder input (ADR-0023): frames written on the GPU into the VA-API
 // encoder's own surfaces must give the movie the readback route gives, byte for byte, and a
 // device lost mid-export must still finish with the right frames.
 #include "../playback/playback_test.hpp"

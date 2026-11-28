@@ -6,7 +6,7 @@ may require a v0.1 fix through M7/M10; architectural preference alone does not. 
 its existing targeted UI/ownership and responsiveness checks. Do not reopen closed work.
 
 **Problem and code evidence (2026-10-16).** `export_timeline_on` constructed
-`FrameSource(nullptr)`, so export decoded in software (changed 2026-10-19 by proposed
+`FrameSource(nullptr)`, so export decoded in software (changed 2026-10-19 by
 [ADR-0022](adr/0022-export-hardware-decode.md): hardware decode where validated). Its Vulkan branch composites those
 frames, then calls `read_nv12()` for the VA-API writer or `read_display()` for software
 encoding (`apps/omamovie/src/exporter.cpp`). `EncodedFrame` owns CPU pixels in a vector;
@@ -90,7 +90,7 @@ transport owner would need too many shared inputs, so it is not an automatic ext
    `tools/spikes/s9_compositor_to_encoder.cpp` then writes the compositor's NV12 into
    `h264_vaapi`'s own surfaces and encodes it beside today's readback route: the movies are
    byte-identical at 320×180, 1080p and 4K, and the step to the encoder took 2.1-2.5 instead of
-   9.2-10.5 ms per 4K frame. Route recorded in proposed [ADR-0023](adr/0023-gpu-native-encoder-input.md).
+   9.2-10.5 ms per 4K frame. Route recorded in [ADR-0023](adr/0023-gpu-native-encoder-input.md).
    *Export path (2026-10-21, off by default):* `ExportRequest::gpu_input` makes the export write
    each frame into the encoder's surfaces (`media::EncoderSurfaces`, `VideoWriter::write_surface`);
    `ExportStats::encoder_input` names the route. `tests/app/test_export_gpu_input.cpp`: the movie
@@ -99,8 +99,10 @@ transport owner would need too many shared inputs, so it is not an automatic ext
    its reason. *Whole-export A/B* ([evidence](Research/evidence/2026-10-21-export-gpu-input-ab.md),
    pilot switch `OMA_EXPORT_GPU_INPUT=1`): the 4K23.976 240-frame export went from a median
    8.07 to 7.00 s wall and 12.4 to 9.9 s user CPU, and the 1080p23.976 479-frame one from 4.97
-   to 4.40 s and 7.4 to 5.9 s, outputs byte-identical. Left: synchronisation
-   without a CPU wait per frame, 60 fps and effect-heavy fixtures, and acceptance of ADR-0023 before it is the default.
+   to 4.40 s and 7.4 to 5.9 s, outputs byte-identical. Layered, effect, 4K and 60 fps fixtures
+   followed ([evidence](Research/evidence/2026-10-21-gpu-input-layers-effects.md)). Left before it
+   is the default (ADR-0023 accepted 2026-11-28): synchronisation without a CPU wait per frame, a
+   test of the surface-failure fallback and other vendors.
 4. Keep working-space → NV12 conversion on GPU for the first path. Specify P010 planes,
    color tags and synchronization in the contract, but do not make P010 or HDR a v0.1 gate
    or claim HDR without a separately validated color pipeline. Compare decoded output frames,
@@ -123,7 +125,7 @@ transport owner would need too many shared inputs, so it is not an automatic ext
    the render engine but kept the video engines busy 4.55 s in FFmpeg alone, more than the whole
    export, so it is not adopted. The per-frame fence wait stays open behind the encoder.
 5. Hardware decode during export, moved ahead of steps 2–4 on evidence (2026-10-19,
-   proposed [ADR-0022](adr/0022-export-hardware-decode.md)): the existing
+   [ADR-0022](adr/0022-export-hardware-decode.md)): the existing
    `VideoDecoder`/`FrameSource` mechanism cut 4K process CPU per frame from 272 to 43 ms
    with pixel-identical output ([A/B](Research/evidence/2026-10-19-export-hardware-decode.md)).
    Still open: export beside live viewer decode, other vendors, multi-stream and long scenes.

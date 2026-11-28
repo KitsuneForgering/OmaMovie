@@ -1,7 +1,6 @@
 # ADR-0022 — Hardware decode for export where validated
 
-**Status:** Proposed 2026-10-19 (implemented on `feature/first-release`; awaits maintainer
-acceptance). Moves M12 step 5 ahead of GPU-native encoder input on measured evidence.
+**Status:** Accepted 2026-11-28, for the validated Intel scope (proposed 2026-10-19). Moves M12 step 5 ahead of GPU-native encoder input on measured evidence.
 
 ## Context
 

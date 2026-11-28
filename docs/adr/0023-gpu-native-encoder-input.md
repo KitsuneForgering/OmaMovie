@@ -1,8 +1,10 @@
 # ADR-0023 — GPU-native export input through encoder-owned VA-API surfaces
 
-**Status:** Proposed 2026-10-21 (spikes and a compositor API on `feature/first-release`; the
-export path is unchanged; awaits maintainer acceptance). Settles M12 step 3's route choice for
-the Intel reference host.
+**Status:** Accepted 2026-11-28 (proposed 2026-10-21): the route, still off by default. Settles M12 step 3's route choice
+for the Intel reference host. As of 2026-11-28 the export implements the route behind
+`ExportRequest::gpu_input` (set in the app by `OMA_EXPORT_GPU_INPUT`), off by default. Still open:
+synchronisation without a per-frame CPU wait, a test of the surface-failure fallback, and other
+vendors.
 
 ## Context
 
@@ -43,7 +45,7 @@ to record the working route before replacing the writer path.
 
 ## Consequences and open work
 
-Before the export uses this route:
+Before the export uses this route by default:
 - **Ownership:** surfaces, imports and views are owned for the encoder pool's lifetime and
   released before the device and the VA display.
 - **Synchronisation:** the per-frame CPU wait (fence, then `vaSyncSurface`) gives way to
