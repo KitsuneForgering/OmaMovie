@@ -202,7 +202,7 @@ export_timeline_on(const ExportRequest& request, oma::gpu::Device* device,
         if (st.encoder.empty())
             st.encoder = oma::media::export_format(request.profile).video_encoder;
     }
-    // GPU-native encoder input (proposed ADR-0023), only when asked for: the readback stays the
+    // GPU-native encoder input (ADR-0023), only when asked for: the readback stays the
     // route otherwise and the fallback whenever the encoder's surfaces cannot be used.
     std::unique_ptr<oma::media::EncoderSurfaces> surfaces;
     // libx264 also takes NV12, copied into its frame on the CPU; only VA-API uploads it.

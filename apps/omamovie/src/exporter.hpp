@@ -31,7 +31,7 @@ struct ExportRequest {
     // Auto: hardware decode where OmaMovie has validated it (Intel VA-API, as the viewer), else
     // software; a stream whose hardware decoder cannot open falls back to software per file.
     enum class Decode : std::uint8_t { Auto, Software, Hardware } decode = Decode::Auto;
-    // GPU-native encoder input (proposed ADR-0023): with the VA-API encoder and a GPU
+    // GPU-native encoder input (ADR-0023): with the VA-API encoder and a GPU
     // compositor, frames are written on the GPU into the encoder's own surfaces instead of read
     // back and uploaded. Off until the ADR is accepted; ExportStats::encoder_input says the route.
     bool gpu_input = false;

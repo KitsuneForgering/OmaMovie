@@ -11,9 +11,9 @@ process CPU/frame, DRM engine busy time and GPU-resident memory: the 4K median i
 the render engine is busy about 56% of wall time and the process uses about five cores,
 so the staged 4K export is mostly CPU-bound. Decode and upload, not render, drove the
 1.5× spread. Hardware decode for export ([A/B](Research/evidence/2026-10-19-export-hardware-decode.md),
-proposed [ADR-0022](adr/0022-export-hardware-decode.md)) then cut 4K CPU per frame from
+[ADR-0022](adr/0022-export-hardware-decode.md)) then cut 4K CPU per frame from
 272 to 43 ms with pixel-identical output. The GPU-native compositor-output → VA-API encoder
-input has since been piloted (proposed [ADR-0023](adr/0023-gpu-native-encoder-input.md);
+input has since been piloted ([ADR-0023](adr/0023-gpu-native-encoder-input.md);
 FFmpeg's frame mapping was refused by iHD, so frames are written into imported encoder
 surfaces) behind `ExportRequest::gpu_input`, off by default. On Intel it gave byte-identical
 movies on every fixture measured, including layered and effect scenes at 1080p, 4K and
@@ -24,7 +24,7 @@ The staged route itself lost its writer row copy (4K CPU 16.1 → 13.95 ms/frame
 [A/B](Research/evidence/2026-10-21-va-upload-borrowed-nv12.md)) and now sites chroma left as
 it is tagged ([evidence](Research/evidence/2026-10-22-export-chroma-siting.md)). Open before
 making the GPU-native input the default: a test of the surface-failure fallback (the device
-working, its surfaces not), other vendors, and the maintainer's acceptance of ADR-0023. This
+working, its surfaces not), and other vendors (the route in ADR-0023 was accepted 2026-11-28). This
 remains post-v0.1 and not a zero-copy claim; see
 [M12](implementation-plan-m12-gpu-export-architecture.md).
 
